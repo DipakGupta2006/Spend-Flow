@@ -3,6 +3,7 @@ import config from "../config/config.js";
 import bcrypt from "bcryptjs"
 import jwt from "jsonwebtoken"
 import generateTokenUtils from "../utils/token.js"
+import emailUtils from "../utils/email.js"
 
 
 const isProduction = process.env.NODE_ENV === "production"

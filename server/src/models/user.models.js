@@ -26,6 +26,42 @@ const userSchema = new mongoose.Schema(
         refreshToken: {
             type: String,
             default: ""
+        },
+
+        resetOtpHash: {
+            type: String,
+            default: "",
+            select: false
+        },
+
+        resetOtpExpires: {
+            type: Date,
+            default: null,
+            select: false
+        },
+
+        resetOtpAttempts: {
+            type: Number,
+            default: 0,
+            select: false
+        },
+
+        resetOtpLastSentAt: {
+            type: Date,
+            default: null,
+            select: false
+        },
+
+        resetTokenHash: {
+            type: String,
+            default: "",
+            select: false
+        },
+
+        resetTokenExpires: {
+            type: Date,
+            default: null,
+            select: false
         }
     },
 
