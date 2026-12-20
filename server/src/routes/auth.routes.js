@@ -11,5 +11,8 @@ router.post("/refresh", authController.refreshToken)
 router.post("/logout", authController.logoutUser)
 router.get("/me", authMiddleware.protect, authController.getMe)
 
+router.post("/forgot-password", authController.forgotPassword)
+router.post("/verify-reset-otp", authController.verifyResetOtp)
+router.post("/reset-password", authController.resetPassword)
 
 export default router

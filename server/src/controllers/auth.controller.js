@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs"
 import jwt from "jsonwebtoken"
 import generateTokenUtils from "../utils/token.js"
 import emailUtils from "../utils/email.js"
+import crypto from "crypto"
 
 
 const isProduction = process.env.NODE_ENV === "production"
@@ -12,6 +13,22 @@ const cookieBase = {
     httpOnly: true,
     secure: isProduction,
     sameSite: isProduction ? "none" : "lax",
+}
+
+
+const hashValue = (value) => {
+    return crypto.createHash("sha256").update(value).digest("hex")
+}
+
+const hashesMatch = (a, b) => {
+    const bufA = Buffer.from(a)
+    const bufB = Buffer.from(b)
+
+    if (bufA.length !== bufB.length) {
+        return false
+    }
+
+    return crypto.timingSafeEqual(bufA, bufB)
 }
 
 
@@ -233,5 +250,218 @@ const logoutUser = (async (req, res) => {
 })
 
 
+const forgotPassword = async (req, res) => {
+    try {
+        const { email } = req.body
 
-export default { registerUser, loginUser, getMe, refreshToken, logoutUser }
+        if (!email) {
+            return res.status(400).json({ message: "Email is required" })
+        }
+
+        const normalizedEmail = email.trim().toLowerCase()
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+            return res.status(400).json({ message: "Please enter a valid email address" })
+        }
+
+        const user = await userModel
+            .findOne({ email: normalizedEmail })
+            .select("+resetOtpLastSentAt")
+
+        if (!user) {
+            return res.status(200).json({
+                message: "If this email is registered, an OTP has been sent"
+            })
+        }
+
+        const cooldownMs = 60 * 1000
+        if (user.resetOtpLastSentAt && Date.now() - user.resetOtpLastSentAt.getTime() < cooldownMs) {
+            const waitSeconds = Math.ceil(
+                (cooldownMs - (Date.now() - user.resetOtpLastSentAt.getTime())) / 1000
+            )
+            return res.status(429).json({
+                message: `Please wait ${waitSeconds} seconds before requesting another OTP`
+            })
+        }
+
+        const otp = crypto.randomInt(100000, 1000000).toString()
+
+        user.resetOtpHash = hashValue(otp)
+        user.resetOtpExpires = new Date(Date.now() + 10 * 60 * 1000)
+        user.resetOtpAttempts = 0
+        user.resetOtpLastSentAt = new Date()
+        user.resetTokenHash = ""
+        user.resetTokenExpires = null
+        await user.save()
+
+        try {
+            await emailUtils.sendPasswordResetOtpEmail(normalizedEmail, otp)
+        } catch (mailError) {
+            user.resetOtpHash = ""
+            user.resetOtpExpires = null
+            user.resetOtpAttempts = 0
+            user.resetOtpLastSentAt = null
+            await user.save()
+
+            console.error("Error sending OTP email:", mailError)
+            return res.status(500).json({
+                message: "Failed to send OTP email. Please try again later"
+            })
+        }
+
+        return res.status(200).json({
+            message: "If this email is registered, an OTP has been sent"
+        })
+    } catch (error) {
+        console.error("Error in forgotPassword:", error)
+        return res.status(500).json({ message: "Internal server error" })
+    }
+}
+
+
+const verifyResetOtp = async (req, res) => {
+    try {
+        const { email, otp } = req.body
+
+        if (!email || !otp) {
+            return res.status(400).json({ message: "Email and OTP are required" })
+        }
+
+        const normalizedEmail = email.trim().toLowerCase()
+        const normalizedOtp = String(otp).trim()
+
+        if (!/^\d{6}$/.test(normalizedOtp)) {
+            return res.status(400).json({ message: "Please enter a valid 6-digit OTP" })
+        }
+
+        const user = await userModel
+            .findOne({ email: normalizedEmail })
+            .select("+resetOtpHash +resetOtpExpires +resetOtpAttempts")
+
+        if (!user || !user.resetOtpHash || !user.resetOtpExpires) {
+            return res.status(400).json({ message: "Invalid or expired OTP" })
+        }
+
+        if (user.resetOtpExpires.getTime() < Date.now()) {
+            user.resetOtpHash = ""
+            user.resetOtpExpires = null
+            user.resetOtpAttempts = 0
+            await user.save()
+
+            return res.status(400).json({ message: "OTP has expired. Please request a new one" })
+        }
+
+        if (user.resetOtpAttempts >= 5) {
+            user.resetOtpHash = ""
+            user.resetOtpExpires = null
+            user.resetOtpAttempts = 0
+            await user.save()
+
+            return res.status(429).json({
+                message: "Too many invalid attempts. Please request a new OTP"
+            })
+        }
+
+        const isOtpValid = hashesMatch(hashValue(normalizedOtp), user.resetOtpHash)
+
+        if (!isOtpValid) {
+            user.resetOtpAttempts += 1
+
+            if (user.resetOtpAttempts >= 5) {
+                user.resetOtpHash = ""
+                user.resetOtpExpires = null
+                user.resetOtpAttempts = 0
+                await user.save()
+
+                return res.status(429).json({
+                    message: "Too many invalid attempts. Please request a new OTP"
+                })
+            }
+
+            await user.save()
+            return res.status(400).json({ message: "Invalid OTP" })
+        }
+
+        const resetToken = crypto.randomBytes(32).toString("hex")
+
+        user.resetOtpHash = ""
+        user.resetOtpExpires = null
+        user.resetOtpAttempts = 0
+        user.resetTokenHash = hashValue(resetToken)
+        user.resetTokenExpires = new Date(Date.now() + 10 * 60 * 1000)
+        await user.save()
+
+        return res.status(200).json({
+            message: "OTP verified successfully",
+            resetToken
+        })
+    } catch (error) {
+        console.error("Error in verifyResetOtp:", error)
+        return res.status(500).json({ message: "Internal server error" })
+    }
+}
+
+
+const resetPassword = async (req, res) => {
+    try {
+        const { resetToken, newPassword, confirmPassword } = req.body
+
+        if (!resetToken || !newPassword || !confirmPassword) {
+            return res.status(400).json({ message: "All fields are required" })
+        }
+
+        if (typeof resetToken !== "string") {
+            return res.status(400).json({ message: "Invalid reset token" })
+        }
+
+        if (newPassword.length < 6) {
+            return res.status(400).json({ message: "Password must be at least 6 characters" })
+        }
+
+        if (newPassword !== confirmPassword) {
+            return res.status(400).json({ message: "Passwords do not match" })
+        }
+
+        const user = await userModel
+            .findOne({
+                resetTokenHash: hashValue(resetToken.trim()),
+                resetTokenExpires: { $gt: new Date() }
+            })
+            .select("+resetTokenHash +resetTokenExpires")
+
+        if (!user) {
+            return res.status(400).json({ message: "Invalid or expired reset token" })
+        }
+
+        user.password = await bcrypt.hash(newPassword, 10)
+        user.resetTokenHash = ""
+        user.resetTokenExpires = null
+        user.resetOtpHash = ""
+        user.resetOtpExpires = null
+        user.resetOtpAttempts = 0
+        user.resetOtpLastSentAt = null
+        user.refreshToken = ""
+        await user.save()
+
+        res.clearCookie("refreshToken", cookieBase)
+
+        return res.status(200).json({
+            message: "Password reset successfully. Please login again."
+        })
+    } catch (error) {
+        console.error("Error in resetPassword:", error)
+        return res.status(500).json({ message: "Internal server error" })
+    }
+}
+
+
+export default {
+    registerUser,
+    loginUser,
+    getMe,
+    refreshToken,
+    logoutUser,
+    forgotPassword,
+    verifyResetOtp,
+    resetPassword
+}
