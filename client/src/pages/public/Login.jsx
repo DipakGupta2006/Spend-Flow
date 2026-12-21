@@ -2,9 +2,11 @@ import React, { useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import PublicNavbar from '../../components/PublicNavbar'
 import api from '../../api/axiosInstance'
+import { useAuth } from '../../context/AuthContext'
 
 const Login = () => {
     const navigate = useNavigate()
+    const { setUser, setAccessToken } = useAuth()
 
     const [email, setEmail] = useState("")
     const [password, setPassword] = useState("")
@@ -29,7 +31,8 @@ const Login = () => {
             })
 
             if (response.data?.accessToken) {
-                localStorage.setItem("accessToken", response.data.accessToken)
+                setAccessToken(response.data.accessToken)
+                setUser(response.data.user)
             }
 
             navigate("/dashboard")
